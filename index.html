@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Political Intelligence — Camera dei Deputati XIX Leg.</title>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+
+  <style>
+    /* ── Reset & base ───────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:          #07090f;
+      --bg2:         #0e1117;
+      --bg3:         #161b26;
+      --border:      #1e2535;
+      --text:        #c9d1e0;
+      --text-muted:  #5a6480;
+      --accent:      #4f8ef7;
+      --accent2:     #a78bfa;
+      --future:      #34d399;   /* verde futurabilità */
+      --future-low:  #f87171;   /* rosso bassa futurabilità */
+      --gold:        #fbbf24;
+      --font-mono:   'JetBrains Mono', 'Fira Code', monospace;
+      --font-sans:   'Inter', system-ui, sans-serif;
+    }
+
+    html, body {
+      width: 100%; height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      overflow: hidden;
+    }
+
+    /* ── Layout ─────────────────────────────────────────────────────────── */
+    #app {
+      display: grid;
+      grid-template-rows: 48px 1fr;
+      grid-template-columns: 1fr 360px;
+      height: 100vh;
+    }
+
+    /* ── Header ─────────────────────────────────────────────────────────── */
+    #header {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 0 20px;
+      background: var(--bg2);
+      border-bottom: 1px solid var(--border);
+      z-index: 10;
+    }
+
+    #header h1 {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    #header .sep { color: var(--border); }
+
+    #header .meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    #header .spacer { flex: 1; }
+
+    .filter-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .filter-bar select,
+    .filter-bar input {
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 12px;
+      padding: 4px 10px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .filter-bar select:hover,
+    .filter-bar input:hover {
+      border-color: var(--accent);
+    }
+
+    .btn {
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      font-size: 11px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-family: var(--font-mono);
+      transition: border-color 0.15s, color 0.15s;
+    }
+
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn.active { border-color: var(--accent); color: var(--accent); background: #4f8ef715; }
+
+    /* ── Graph canvas ────────────────────────────────────────────────────── */
+    #graph-container {
+      position: relative;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    #graph-canvas { width: 100%; height: 100%; }
+
+    /* D3 elements */
+    .link {
+      stroke-opacity: 0.4;
+      transition: stroke-opacity 0.2s;
+    }
+    .link.appartenenza { stroke: #1e2535; stroke-width: 1; stroke-dasharray: 3 3; }
+    .link.vicinanza    { stroke-width: 1.5; }
+    .link.highlighted  { stroke-opacity: 0.9; stroke-width: 2.5; }
+    .link.faded        { stroke-opacity: 0.05; }
+
+    .node circle {
+      stroke-width: 1.5;
+      stroke: rgba(255,255,255,0.15);
+      cursor: pointer;
+      transition: r 0.15s, stroke-width 0.15s;
+    }
+    .node circle:hover { stroke-width: 3; stroke: white; }
+    .node.selected circle { stroke-width: 3; stroke: white; }
+    .node.faded circle { opacity: 0.15; }
+    .node.faded text { opacity: 0.1; }
+
+    .node text {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      fill: var(--text-muted);
+      pointer-events: none;
+      text-anchor: middle;
+      dominant-baseline: middle;
+    }
+
+    /* Futurability ring */
+    .futurability-ring {
+      fill: none;
+      stroke-width: 2;
+      pointer-events: none;
+      opacity: 0.7;
+    }
+
+    /* ── Tooltip ─────────────────────────────────────────────────────────── */
+    #tooltip {
+      position: absolute;
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 11px;
+      pointer-events: none;
+      max-width: 220px;
+      display: none;
+      z-index: 100;
+    }
+
+    #tooltip .tt-name  { font-weight: 600; color: white; margin-bottom: 4px; }
+    #tooltip .tt-group { color: var(--text-muted); margin-bottom: 6px; }
+    #tooltip .tt-row   { display: flex; justify-content: space-between; gap: 12px; }
+    #tooltip .tt-label { color: var(--text-muted); }
+    #tooltip .tt-val   { font-family: var(--font-mono); color: var(--text); }
+    #tooltip .future-val { color: var(--future); }
+    #tooltip .future-low { color: var(--future-low); }
+
+    /* ── Side panel ──────────────────────────────────────────────────────── */
+    #panel {
+      grid-row: 2;
+      background: var(--bg2);
+      border-left: 1px solid var(--border);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #panel::-webkit-scrollbar { width: 4px; }
+    #panel::-webkit-scrollbar-track { background: var(--bg2); }
+    #panel::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    .panel-empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      gap: 8px;
+      padding: 40px 20px;
+      text-align: center;
+    }
+
+    .panel-empty .icon { font-size: 28px; opacity: 0.3; }
+
+    .panel-header {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      background: var(--bg2);
+      z-index: 5;
+    }
+
+    .panel-name {
+      font-size: 15px;
+      font-weight: 600;
+      color: white;
+      margin-bottom: 4px;
+    }
+
+    .panel-group {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 2px 8px;
+      border-radius: 4px;
+      display: inline-block;
+    }
+
+    /* ── Score cards ─────────────────────────────────────────────────────── */
+    .scores-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .score-card {
+      background: var(--bg3);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .score-card.full-width { grid-column: 1 / -1; }
+
+    .score-card .sc-label {
+      font-size: 9px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+    }
+
+    .score-card .sc-value {
+      font-size: 22px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .score-card .sc-bar {
+      margin-top: 6px;
+      height: 3px;
+      background: var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .score-card .sc-bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.5s ease;
+    }
+
+    .score-card .sc-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    /* Futurability meter — full width */
+    .future-meter {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .future-meter .fm-label {
+      font-size: 9px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      margin-bottom: 8px;
+    }
+
+    .future-meter .fm-score {
+      font-size: 36px;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      line-height: 1;
+      margin-bottom: 8px;
+    }
+
+    .future-meter .fm-bar-bg {
+      height: 6px;
+      background: var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+
+    .future-meter .fm-bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width 0.6s ease;
+    }
+
+    .future-meter .fm-themes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 8px;
+    }
+
+    .future-meter .fm-theme-tag {
+      font-size: 10px;
+      font-family: var(--font-mono);
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #34d39915;
+      border: 1px solid #34d39930;
+      color: var(--future);
+    }
+
+    /* ── Connessioni section ─────────────────────────────────────────────── */
+    .section-title {
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      padding: 12px 20px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .connection-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 20px;
+      border-bottom: 1px solid var(--border);
+      cursor: pointer;
+      transition: background 0.1s;
+    }
+
+    .connection-item:hover { background: var(--bg3); }
+
+    .conn-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .conn-info { flex: 1; min-width: 0; }
+
+    .conn-name {
+      font-size: 12px;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .conn-group {
+      font-size: 10px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .conn-score {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .cross-badge {
+      font-size: 8px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: #fbbf2420;
+      border: 1px solid #fbbf2440;
+      color: var(--gold);
+      font-family: var(--font-mono);
+    }
+
+    /* ── Notizie ─────────────────────────────────────────────────────────── */
+    .news-item {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .news-cat {
+      font-size: 9px;
+      font-family: var(--font-mono);
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+
+    .news-title {
+      font-size: 12px;
+      color: var(--text);
+      margin-bottom: 4px;
+      line-height: 1.4;
+    }
+
+    .news-summary {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .news-meta {
+      margin-top: 6px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      display: flex;
+      gap: 8px;
+    }
+
+    .news-meta a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .news-meta a:hover { text-decoration: underline; }
+
+    /* ── Legenda ─────────────────────────────────────────────────────────── */
+    #legend {
+      position: absolute;
+      bottom: 16px;
+      left: 16px;
+      background: var(--bg2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      z-index: 10;
+      max-width: 200px;
+    }
+
+    #legend .leg-title {
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      margin-bottom: 8px;
+    }
+
+    .leg-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 5px;
+      color: var(--text);
+    }
+
+    .leg-dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ── Mobile ──────────────────────────────────────────────────────────── */
+    @media (max-width: 768px) {
+      #app {
+        grid-template-columns: 1fr;
+        grid-template-rows: 48px 1fr auto;
+      }
+
+      #panel {
+        grid-row: 3;
+        max-height: 45vh;
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+
+      #legend { display: none; }
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+
+  <!-- HEADER -->
+  <header id="header">
+    <h1>Political Intelligence</h1>
+    <span class="sep">|</span>
+    <span class="meta" id="meta-info">Camera · XIX Leg.</span>
+
+    <div class="spacer"></div>
+
+    <div class="filter-bar">
+      <select id="filter-group">
+        <option value="all">Tutti i gruppi</option>
+      </select>
+
+      <select id="filter-mode">
+        <option value="vicinanza">Mostra: vicinanza</option>
+        <option value="futurability">Mostra: futurabilità</option>
+        <option value="both">Mostra: entrambi</option>
+      </select>
+
+      <input type="range" id="threshold-slider"
+             min="0.5" max="1.0" step="0.05" value="0.70"
+             title="Soglia co-voto" style="width:80px" />
+      <span class="meta" id="threshold-label">≥0.70</span>
+
+      <button class="btn" id="btn-reset">Reset</button>
+    </div>
+  </header>
+
+  <!-- GRAPH -->
+  <div id="graph-container">
+    <svg id="graph-canvas"></svg>
+    <div id="tooltip"></div>
+
+    <!-- Legenda gruppi -->
+    <div id="legend">
+      <div class="leg-title">Gruppi parlamentari</div>
+      <div id="legend-items"></div>
+      <div style="margin-top:10px; border-top:1px solid var(--border); padding-top:8px;">
+        <div class="leg-title">Futurabilità</div>
+        <div class="leg-item">
+          <div style="width:10px;height:10px;border-radius:50%;border:2px solid #34d399;background:transparent"></div>
+          <span>alta futurabilità</span>
+        </div>
+        <div class="leg-item">
+          <div style="width:10px;height:10px;border-radius:50%;border:2px solid #f87171;background:transparent"></div>
+          <span>bassa futurabilità</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SIDE PANEL -->
+  <aside id="panel">
+    <div class="panel-empty">
+      <div class="icon">🏛️</div>
+      <div>Clicca su un parlamentare<br>per vedere il profilo</div>
+    </div>
+  </aside>
+
+</div>
+
+<script>
+// ── State ─────────────────────────────────────────────────────────────────────
+let graphData   = null;
+let newsData    = null;
+let simulation  = null;
+let selectedNode = null;
+let threshold   = 0.70;
+let filterGroup = "all";
+let viewMode    = "vicinanza";
+
+// ── Load data ─────────────────────────────────────────────────────────────────
+async function loadData() {
+  const [gRes, nRes] = await Promise.allSettled([
+    fetch("graph_data.json"),
+    fetch("news_data.json"),
+  ]);
+
+  if (gRes.status === "fulfilled" && gRes.value.ok) {
+    graphData = await gRes.value.json();
+  } else {
+    graphData = generateMockData();
+    console.warn("graph_data.json non trovato — uso mock data");
+  }
+
+  if (nRes.status === "fulfilled" && nRes.value.ok) {
+    newsData = await nRes.value.json();
+  } else {
+    newsData = { parlamentari: {} };
+  }
+
+  initUI();
+  renderGraph();
+}
+
+// ── Mock data (per sviluppo senza graph_data.json) ───────────────────────────
+function generateMockData() {
+  const gruppi = [
+    { name: "Fratelli d'Italia", color: "#1a6bb5", n: 8 },
+    { name: "Lega",              color: "#2e8b57", n: 5 },
+    { name: "Forza Italia",      color: "#4169e1", n: 4 },
+    { name: "Partito Democratico", color: "#e63946", n: 7 },
+    { name: "Movimento 5 Stelle", color: "#f4a261", n: 5 },
+    { name: "Azione",            color: "#457b9d", n: 3 },
+  ];
+
+  const nodes = [];
+  const links = [];
+  let idx = 0;
+
+  const firstNames = ["Marco","Laura","Giovanni","Anna","Paolo","Maria","Luca","Sofia","Carlo","Elena"];
+  const lastNames  = ["Rossi","Ferrari","Conti","Ricci","Bruno","Greco","Marino","Gallo","Romano","Costa"];
+
+  gruppi.forEach(g => {
+    const gId = `gruppo_${g.name.replace(/ /g,"_")}`;
+    nodes.push({ id: gId, label: g.name, type: "gruppo", group: g.name, color: g.color });
+
+    for (let i = 0; i < g.n; i++) {
+      const id = `dep${String(idx).padStart(3,"0")}`;
+      const fs = parseFloat((Math.random() * 0.7 + 0.15).toFixed(3));
+      nodes.push({
+        id,
+        label: `${firstNames[Math.floor(Math.random()*firstNames.length)]} ${lastNames[Math.floor(Math.random()*lastNames.length)]}`,
+        type: "parlamentare",
+        group: g.name,
+        color: g.color,
+        attendance_rate:    parseFloat((Math.random()*0.4+0.6).toFixed(3)),
+        futurability_score: fs,
+        top_themes: ["innovazione","energia","istruzione"].slice(0, Math.floor(Math.random()*3)+1),
+        structural_ratio:   parseFloat((Math.random()).toFixed(3)),
+      });
+      links.push({ source: id, target: gId, type: "appartenenza", weight: 1 });
+      idx++;
+    }
+  });
+
+  // Archi vicinanza casuali
+  const parls = nodes.filter(n => n.type === "parlamentare");
+  for (let i = 0; i < parls.length; i++) {
+    for (let j = i+1; j < parls.length; j++) {
+      if (Math.random() < 0.18) {
+        const w = parseFloat((Math.random()*0.3+0.70).toFixed(3));
+        links.push({
+          source: parls[i].id, target: parls[j].id,
+          type: "vicinanza", weight: w,
+          covote_score: w, cofirm_score: parseFloat((Math.random()*0.4).toFixed(3)),
+        });
+      }
+    }
+  }
+
+  return {
+    metadata: { generated_at: new Date().toISOString(), legislatura: "XIX", ramo: "Camera dei Deputati", n_votazioni_analizzate: 0 },
+    nodes, links,
+  };
+}
+
+// ── UI Init ───────────────────────────────────────────────────────────────────
+function initUI() {
+  const meta = graphData.metadata;
+  const parls = graphData.nodes.filter(n => n.type === "parlamentare");
+  document.getElementById("meta-info").textContent =
+    `Camera · XIX Leg. · ${parls.length} dep. · ${meta.n_votazioni_analizzate || 0} votazioni`;
+
+  // Popola filtro gruppi
+  const gruppiUnici = [...new Set(parls.map(n => n.group))].filter(Boolean).sort();
+  const sel = document.getElementById("filter-group");
+  gruppiUnici.forEach(g => {
+    const opt = document.createElement("option");
+    opt.value = g; opt.textContent = g;
+    sel.appendChild(opt);
+  });
+
+  // Legenda
+  const legendItems = document.getElementById("legend-items");
+  const gruppiWithColor = graphData.nodes
+    .filter(n => n.type === "gruppo")
+    .map(n => ({ name: n.label, color: n.color }));
+  gruppiWithColor.forEach(g => {
+    legendItems.innerHTML += `
+      <div class="leg-item">
+        <div class="leg-dot" style="background:${g.color}"></div>
+        <span>${g.name}</span>
+      </div>`;
+  });
+
+  // Event listeners
+  sel.addEventListener("change", e => { filterGroup = e.target.value; renderGraph(); });
+
+  document.getElementById("filter-mode").addEventListener("change", e => {
+    viewMode = e.target.value; renderGraph();
+  });
+
+  const slider = document.getElementById("threshold-slider");
+  slider.addEventListener("input", e => {
+    threshold = parseFloat(e.target.value);
+    document.getElementById("threshold-label").textContent = `≥${threshold.toFixed(2)}`;
+    renderGraph();
+  });
+
+  document.getElementById("btn-reset").addEventListener("click", () => {
+    selectedNode = null;
+    renderGraph();
+    showEmptyPanel();
+  });
+}
+
+// ── Graph render ──────────────────────────────────────────────────────────────
+function renderGraph() {
+  const container = document.getElementById("graph-container");
+  const W = container.clientWidth;
+  const H = container.clientHeight;
+
+  const svg = d3.select("#graph-canvas");
+  svg.selectAll("*").remove();
+
+  // Filtra nodi
+  const activeGroups = filterGroup === "all"
+    ? null
+    : new Set([filterGroup, `gruppo_${filterGroup.replace(/ /g,"_")}`]);
+
+  const visibleNodes = graphData.nodes.filter(n => {
+    if (activeGroups) {
+      return activeGroups.has(n.id) || n.group === filterGroup;
+    }
+    return true;
+  });
+  const visibleIds = new Set(visibleNodes.map(n => n.id));
+
+  // Filtra link
+  const visibleLinks = graphData.links.filter(l => {
+    const src = l.source?.id || l.source;
+    const tgt = l.target?.id || l.target;
+    if (!visibleIds.has(src) || !visibleIds.has(tgt)) return false;
+    if (l.type === "appartenenza") return true;
+    if (l.type === "vicinanza") {
+      if (viewMode === "futurability") return false;
+      return l.weight >= threshold;
+    }
+    return false;
+  });
+
+  // Setup zoom
+  const g = svg.append("g");
+  svg.call(d3.zoom().scaleExtent([0.2, 4]).on("zoom", e => g.attr("transform", e.transform)));
+
+  // Links
+  const linkSel = g.append("g").selectAll("line")
+    .data(visibleLinks)
+    .join("line")
+    .attr("class", d => `link ${d.type}`)
+    .style("stroke", d => {
+      if (d.type === "appartenenza") return null;
+      // colore in base al weight
+      const t = (d.weight - threshold) / (1 - threshold);
+      return d3.interpolateRgb("#2563eb", "#a855f7")(t);
+    });
+
+  // Nodes
+  const nodeSel = g.append("g").selectAll("g")
+    .data(visibleNodes)
+    .join("g")
+    .attr("class", "node")
+    .call(d3.drag()
+      .on("start", (e, d) => { if (!e.active) simulation.alphaTarget(0.3).restart(); d.fx=d.x; d.fy=d.y; })
+      .on("drag",  (e, d) => { d.fx=e.x; d.fy=e.y; })
+      .on("end",   (e, d) => { if (!e.active) simulation.alphaTarget(0); d.fx=null; d.fy=null; })
+    )
+    .on("click", (e, d) => { e.stopPropagation(); onNodeClick(d, nodeSel, linkSel); })
+    .on("mouseover", (e, d) => showTooltip(e, d))
+    .on("mousemove", (e)    => moveTooltip(e))
+    .on("mouseout",  ()     => hideTooltip());
+
+  // Radius per tipo
+  const r = d => d.type === "gruppo" ? 14 : (d.type === "parlamentare" ? 7 : 5);
+
+  nodeSel.append("circle")
+    .attr("r", r)
+    .attr("fill", d => d.color || "#6c757d");
+
+  // Futurability ring
+  nodeSel.filter(d => d.type === "parlamentare" && d.futurability_score != null)
+    .append("circle")
+    .attr("class", "futurability-ring")
+    .attr("r", d => r(d) + 3)
+    .style("stroke", d => {
+      const fs = d.futurability_score;
+      if (fs >= 0.6) return "#34d399";
+      if (fs >= 0.4) return "#fbbf24";
+      return "#f87171";
+    });
+
+  // Labels (solo gruppi e deputati con alta futurabilità)
+  nodeSel.filter(d => d.type === "gruppo" || (d.futurability_score != null && d.futurability_score > 0.65))
+    .append("text")
+    .attr("dy", d => -(r(d) + 5))
+    .text(d => d.type === "gruppo" ? d.label : d.label.split(" ").pop());
+
+  // Simulation
+  if (simulation) simulation.stop();
+
+  simulation = d3.forceSimulation(visibleNodes)
+    .force("link", d3.forceLink(visibleLinks)
+      .id(d => d.id)
+      .distance(d => d.type === "appartenenza" ? 60 : 30)
+      .strength(d => d.type === "appartenenza" ? 0.5 : d.weight * 0.8)
+    )
+    .force("charge", d3.forceManyBody()
+      .strength(d => d.type === "gruppo" ? -300 : -80)
+    )
+    .force("center", d3.forceCenter(W/2, H/2))
+    .force("collision", d3.forceCollide().radius(d => r(d) + 4))
+    .on("tick", () => {
+      linkSel
+        .attr("x1", d => d.source.x).attr("y1", d => d.source.y)
+        .attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      nodeSel.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+}
+
+// ── Node click ────────────────────────────────────────────────────────────────
+function onNodeClick(d, nodeSel, linkSel) {
+  if (d.type === "gruppo") return;
+
+  selectedNode = d.id;
+
+  const connectedIds = new Set([d.id]);
+  graphData.links.forEach(l => {
+    const src = l.source?.id || l.source;
+    const tgt = l.target?.id || l.target;
+    if (src === d.id) connectedIds.add(tgt);
+    if (tgt === d.id) connectedIds.add(src);
+  });
+
+  nodeSel.classed("selected", n => n.id === d.id);
+  nodeSel.classed("faded",    n => !connectedIds.has(n.id));
+  linkSel.classed("highlighted", l => {
+    const src = l.source?.id || l.source;
+    const tgt = l.target?.id || l.target;
+    return src === d.id || tgt === d.id;
+  });
+  linkSel.classed("faded", l => {
+    const src = l.source?.id || l.source;
+    const tgt = l.target?.id || l.target;
+    return src !== d.id && tgt !== d.id;
+  });
+
+  showPanel(d);
+}
+
+// ── Tooltip ───────────────────────────────────────────────────────────────────
+function showTooltip(e, d) {
+  const tt = document.getElementById("tooltip");
+  if (d.type !== "parlamentare") { tt.style.display = "none"; return; }
+
+  const fs = d.futurability_score;
+  const fsClass = fs == null ? "" : fs >= 0.6 ? "future-val" : fs < 0.4 ? "future-low" : "";
+
+  tt.innerHTML = `
+    <div class="tt-name">${d.label}</div>
+    <div class="tt-group">${d.group || "—"}</div>
+    <div class="tt-row">
+      <span class="tt-label">presenze</span>
+      <span class="tt-val">${d.attendance_rate != null ? (d.attendance_rate*100).toFixed(0)+"%" : "—"}</span>
+    </div>
+    <div class="tt-row">
+      <span class="tt-label">futurabilità</span>
+      <span class="tt-val ${fsClass}">${fs != null ? fs.toFixed(2) : "n/d"}</span>
+    </div>`;
+  tt.style.display = "block";
+  moveTooltip(e);
+}
+
+function moveTooltip(e) {
+  const tt  = document.getElementById("tooltip");
+  const con = document.getElementById("graph-container");
+  const rect = con.getBoundingClientRect();
+  let x = e.clientX - rect.left + 14;
+  let y = e.clientY - rect.top  + 14;
+  if (x + 230 > rect.width)  x -= 250;
+  if (y + 120 > rect.height) y -= 130;
+  tt.style.left = x + "px";
+  tt.style.top  = y + "px";
+}
+
+function hideTooltip() {
+  document.getElementById("tooltip").style.display = "none";
+}
+
+// ── Side panel ────────────────────────────────────────────────────────────────
+function showEmptyPanel() {
+  document.getElementById("panel").innerHTML = `
+    <div class="panel-empty">
+      <div class="icon">🏛️</div>
+      <div>Clicca su un parlamentare<br>per vedere il profilo</div>
+    </div>`;
+}
+
+function showPanel(d) {
+  const news    = newsData?.parlamentari?.[d.id] || {};
+  const notizie = news.notizie || [];
+  const fs      = d.futurability_score;
+  const fsColor = fs == null ? "#6c757d" : fs >= 0.6 ? "#34d399" : fs >= 0.4 ? "#fbbf24" : "#f87171";
+  const attRate = d.attendance_rate != null ? (d.attendance_rate * 100).toFixed(0) + "%" : "—";
+
+  // Connessioni vicinanza
+  const connections = graphData.links
+    .filter(l => {
+      if (l.type !== "vicinanza") return false;
+      const src = l.source?.id || l.source;
+      const tgt = l.target?.id || l.target;
+      return (src === d.id || tgt === d.id) && l.weight >= threshold;
+    })
+    .map(l => {
+      const src = l.source?.id || l.source;
+      const tgt = l.target?.id || l.target;
+      const otherId = src === d.id ? tgt : src;
+      const other   = graphData.nodes.find(n => n.id === otherId);
+      return { node: other, link: l };
+    })
+    .filter(c => c.node)
+    .sort((a, b) => b.link.weight - a.link.weight)
+    .slice(0, 15);
+
+  // Cross-party connections
+  const crossParty = connections.filter(c => c.node.group !== d.group);
+
+  let html = `
+    <div class="panel-header">
+      <div class="panel-name">${d.label}</div>
+      <span class="panel-group" style="background:${d.color}20;color:${d.color};border:1px solid ${d.color}40">
+        ${d.group || "—"}
+      </span>
+      ${d.collegio ? `<div style="font-size:10px;color:var(--text-muted);margin-top:4px;font-family:var(--font-mono)">${d.collegio}</div>` : ""}
+    </div>
+
+    <!-- FUTURABILITY METER -->
+    <div class="future-meter">
+      <div class="fm-label">🔭 Indice di Futurabilità</div>
+      <div class="fm-score" style="color:${fsColor}">${fs != null ? fs.toFixed(2) : "n/d"}</div>
+      <div class="fm-bar-bg">
+        <div class="fm-bar-fill" style="width:${fs != null ? fs*100 : 0}%;background:${fsColor}"></div>
+      </div>
+      ${d.top_themes?.length ? `
+        <div class="fm-themes">
+          ${d.top_themes.map(t => `<span class="fm-theme-tag">${t}</span>`).join("")}
+        </div>` : ""}
+      ${d.structural_ratio != null ? `
+        <div style="font-size:10px;color:var(--text-muted);margin-top:6px;font-family:var(--font-mono)">
+          atti strutturali: ${(d.structural_ratio*100).toFixed(0)}% · 
+          analizzati: ${d.n_atti_analizzati || "—"}
+        </div>` : ""}
+    </div>
+
+    <!-- SCORE CARDS -->
+    <div class="scores-grid">
+      <div class="score-card">
+        <div class="sc-label">Presenze</div>
+        <div class="sc-value" style="color:${d.attendance_rate > 0.7 ? '#34d399' : '#f87171'}">${attRate}</div>
+        <div class="sc-bar">
+          <div class="sc-bar-fill" style="width:${d.attendance_rate != null ? d.attendance_rate*100 : 0}%;background:${d.attendance_rate > 0.7 ? '#34d399' : '#f87171'}"></div>
+        </div>
+      </div>
+      <div class="score-card">
+        <div class="sc-label">Topic Score</div>
+        <div class="sc-value" style="color:var(--accent2)">${d.topic_score_avg != null ? d.topic_score_avg.toFixed(2) : "—"}</div>
+        <div class="sc-bar">
+          <div class="sc-bar-fill" style="width:${d.topic_score_avg != null ? d.topic_score_avg*100 : 0}%;background:var(--accent2)"></div>
+        </div>
+      </div>
+      <div class="score-card">
+        <div class="sc-label">Horizon Score</div>
+        <div class="sc-value" style="color:var(--gold)">${d.horizon_score_avg != null ? d.horizon_score_avg.toFixed(2) : "—"}</div>
+        <div class="sc-bar">
+          <div class="sc-bar-fill" style="width:${d.horizon_score_avg != null ? d.horizon_score_avg*100 : 0}%;background:var(--gold)"></div>
+        </div>
+      </div>
+      <div class="score-card">
+        <div class="sc-label">Alleanze cross</div>
+        <div class="sc-value" style="color:var(--gold)">${crossParty.length}</div>
+        <div class="sc-sub">partner fuori partito</div>
+      </div>
+    </div>`;
+
+  // Connessioni
+  if (connections.length > 0) {
+    html += `<div class="section-title">Connessioni (${connections.length})</div>`;
+    connections.forEach(({ node: other, link: l }) => {
+      const isCross = other.group !== d.group;
+      html += `
+        <div class="connection-item" onclick="onConnectionClick('${other.id}')">
+          <div class="conn-dot" style="background:${other.color}"></div>
+          <div class="conn-info">
+            <div class="conn-name">${other.label}</div>
+            <div class="conn-group">${other.group || "—"} ${isCross ? '<span class="cross-badge">cross</span>' : ""}</div>
+          </div>
+          <div class="conn-score" style="color:${isCross ? 'var(--gold)' : 'var(--text-muted)'}">${l.weight.toFixed(2)}</div>
+        </div>`;
+    });
+  }
+
+  // Notizie
+  if (notizie.length > 0) {
+    html += `<div class="section-title">Ultime notizie (${notizie.length})</div>`;
+    notizie.forEach(n => {
+      html += `
+        <div class="news-item">
+          <div class="news-cat">${n.categoria || "news"}</div>
+          <div class="news-title">${n.titolo}</div>
+          <div class="news-summary">${n.riassunto || ""}</div>
+          <div class="news-meta">
+            <span>${n.data || ""}</span>
+            <span>·</span>
+            <span>${n.fonte || ""}</span>
+            ${n.url ? `<a href="${n.url}" target="_blank">↗ leggi</a>` : ""}
+          </div>
+        </div>`;
+    });
+  } else if (news.sintesi) {
+    html += `
+      <div class="section-title">Sintesi</div>
+      <div class="news-item">
+        <div class="news-summary">${news.sintesi}</div>
+      </div>`;
+  }
+
+  document.getElementById("panel").innerHTML = html;
+}
+
+function onConnectionClick(nodeId) {
+  const node = graphData.nodes.find(n => n.id === nodeId);
+  if (node) showPanel(node);
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+loadData();
+</script>
+</body>
+</html>
